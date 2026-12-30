@@ -1,0 +1,10 @@
+[Unit]
+Description=DayCal: a new wallpaper at midnight, or as soon as the computer wakes up after it
+
+[Timer]
+OnCalendar=*-*-* 00:00:01
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

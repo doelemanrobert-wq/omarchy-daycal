@@ -1,0 +1,37 @@
+2027-01-01|approved-swiss||New Year's Day|Day one. Nothing has gone wrong yet.
+bluemonday|window|cobalt|Blue Monday|It is only blue. And blue is a great color.
+02-14|heart|blush|Valentine's Day|One square, two circles, a lot of feeling.
+03-14|pi|ultraviolet|Pi Day, 3.14|Irrational, endless and still well rounded.
+2027-03-20|approved-balance||First day of spring|Day and night, finally agreeing on something.
+easter-clock|egg|mint|Easter Sunday|The clock lost an hour. Look behind the sofa, near the eggs.
+04-01|odd|butter|April Fools' Day|Nothing unusual about this wallpaper.
+04-12|rocket|night|First human in space, 1961|Someone once went to work and left the planet.
+kingsday|crown|vermilion-orange|King's Day|Wear orange. Sell your old toys. Wave.
+05-04|candle|graphite|Remembrance Day|20:00. Two minutes of silence.
+05-05|birds|sky|Liberation Day|Free is a verb too.
+mothersday|flower|blush|Mother's Day|Call her. She already knows why.
+05-18|tiles|paper|Walter Gropius, born 1883|Circle, square, triangle. Thank you, Walter.
+05-20|radio|stone|Dieter Rams, born 1932|Take one thing away today. Then admire what is left.
+fathersday|bicycle|petrol|Father's Day|He ran behind the bike and let go at the right moment.
+summer|bigsun|sky|First day of summer|The longest day. Use all of it.
+half|half|cobalt|Middle of the year|Exactly halfway. 182 days behind you, 182 to go.
+07-20|moonlanding|night|Moon landing, 1969|Pack a flag, just in case.
+friday13-0|ladder|aubergine|Friday the 13th|Walk around the ladder. Pet the cat.
+2027-09-13|approved-stairs|||It's Monday. Bounce anyway.
+autumn|leaves|terracotta|First day of autumn|Let go beautifully.
+10-04|cat|peach|World Animal Day|You work for the cat. The cat is satisfied.
+halloween-clock|pumpkin|night|Halloween|The clocks gave us an extra hour. The ghosts took it.
+11-11|lantern|aubergine|Saint Martin's Day|Small lights make the dark worth walking through.
+12-05|letterS|vermilion|Sinterklaas|Eating chocolate letters counts as reading.
+winter|longnight|night|First day of winter|The longest night. From here on, more light.
+12-24|star|night|Christmas Eve|Somewhere, someone is still wrapping.
+12-25|tree|snow|Christmas Day|Stay in your pajamas. It is a tradition now.
+12-26|gift|forest|Second Christmas Day|Leftovers are also a gift.
+12-31|fireworks|night|New Year's Eve|{total} of {total}. You did all of them.
+01-01|window||New Year's Day|Day one. Nothing has gone wrong yet.
+spring|balance||First day of spring|Day and night, finally agreeing on something.
+easter|egg|mint|Easter Sunday|Look behind the sofa. Then behind the other sofa.
+half-leap|half|cobalt|Middle of the year|Halfway at midnight. 183 days done, 183 to go.
+friday13-1|ladder|petrol|Friday the 13th|The cat says it will be fine.
+friday13-2|ladder|ultraviolet|Friday the 13th|Luck is mostly showing up.
+halloween|pumpkin|night|Halloween|Open the door. It is probably a neighbor.

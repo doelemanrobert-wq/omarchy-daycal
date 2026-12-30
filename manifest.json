@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "daycal.wallpaper",
+  "name": "DayCal",
+  "version": "1.0.0",
+  "author": "doelemanrobert-wq",
+  "description": "A new calendar wallpaper every day, drawn on your computer",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "DayCal",
+    "description": "A new calendar wallpaper every day",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0"
+}

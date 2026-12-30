@@ -1,0 +1,245 @@
+#!/bin/bash
+# DayCal's helper: draws the wallpaper of the day, sets it, and remembers the user's own wallpaper.
+# The bar menu, the daily timer and the theme hook all call this. Settings are in ~/.local/state/daycal.
+set -uo pipefail
+
+here=$(dirname "$(realpath "$0")")
+export OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
+PATH=$PATH:$OMARCHY_PATH/bin
+omarchy=$HOME/.local/state/omarchy
+state=$HOME/.local/state/daycal
+drawn=$state/drawn       # our own images; anything outside this folder is the user's
+mine=$state/mine         # the user's own wallpaper, one file per theme
+saved=$omarchy/theme-backgrounds
+version=1                # raise when a design changes, so older drawings are not used again
+
+usage() {
+  cat <<'U'
+Usage: daycal <command>
+  refresh            show today's wallpaper, if the daily change is on
+  today              show today's wallpaper and turn the daily change on
+  random             preview a random day; it ends when the day ends
+  toggle             turn the daily change on or off
+  set style follow|light|dark
+  set count on|off   day count and days to go
+  set quote on|off
+  restore            put the user's own wallpaper back and turn the daily change off
+  theme              a new Omarchy theme was set (used by the theme hook)
+  status             update and print the status
+U
+}
+
+# Setup (install.sh) builds the drawing program; without it there is nothing to show yet.
+is_set_up() { [[ -x ${DAYCAL_DRAW:-$here/draw} ]]; }
+
+today() { echo "${DAYCAL_TODAY:-$(date +%F)}"; }
+now_theme() { cat "$omarchy/current/theme.name" 2>/dev/null; }
+now_background() { readlink -f "$omarchy/current/background" 2>/dev/null; }
+ours() { [[ $1 == "$(realpath -m "$drawn")"/* ]]; }
+
+# Small JSON files, replaced in one go so the bar never reads half a file.
+get() { jq -r --arg k "$2" 'if has($k) then .[$k] else "" end' "$state/$1.json" 2>/dev/null; }
+put() { # put <file> <key> <json value>
+  local file=$state/$1.json old
+  old=$(jq -ce 'objects' "$file" 2>/dev/null) || old='{}'
+  jq -c --arg k "$2" --argjson v "$3" '.[$k] = $v' <<<"$old" >"$file.new" && mv "$file.new" "$file"
+}
+text() { jq -cn --arg v "$1" '$v'; }
+is_on() { [[ $(get settings "$1") != false ]]; }   # everything is on until it is turned off
+
+# The largest connected screen decides the shape: Omarchy shows one image on every screen.
+shape() {
+  local s
+  s=$(hyprctl monitors -j 2>/dev/null | jq -r '
+    [.[] | select(.disabled != true and .width > 0 and .height > 0)
+         | if (.transform // 0) % 2 == 1 then {w: .height, h: .width} else {w: .width, h: .height} end]
+    | max_by(.w * .h) // empty
+    | ([1.25, ([3.6, .w / .h] | min)] | max) as $r | (if $r > 2 then 5120 else 3840 end) as $w
+    | "\($w) \($w / $r / 2 | round * 2)"' 2>/dev/null)
+  if [[ $s =~ ^[0-9]+\ [0-9]+$ ]]; then echo "$s" >"$state/shape"; else s=$(cat "$state/shape" 2>/dev/null); fi
+  echo "${s:-3840 2160}"
+}
+
+mode() {
+  local style
+  style=$(get settings style)
+  case $style in light | dark) echo "$style"; return ;; esac
+  [[ $(omarchy-theme-color mode 2>/dev/null) == light ]] && echo light || echo dark
+}
+
+# Draws a day unless it is there already, and prints the file.
+draw() { # draw <day> <light|dark>
+  local w h file part options=() name=$2
+  read -r w h < <(shape)
+  [[ $2 == dark ]] && options+=(--dark)
+  is_on count || { options+=(--nocount); name+=-nocount; }
+  is_on quote || { options+=(--noquote); name+=-noquote; }
+  file=$drawn/$1-$name-${w}x$h-v$version.jpg
+  if [[ ! -s $file ]]; then
+    part=$drawn/.$$.jpg
+    export DAYCAL_TEXTS=$here/texts
+    # after an update of the plugin: build the new version, or keep using the old one if that fails
+    [[ -n ${DAYCAL_DRAW:-} ]] || "$here/build.sh" >"$state/build.log" 2>&1 7>&-
+    if ! timeout 60 "${DAYCAL_DRAW:-$here/draw}" "$1" "$w" "$h" "$part" "${options[@]}" 2>"$state/draw.log" || ! mv "$part" "$file"; then
+      rm -f "$part"
+      return 1
+    fi
+  fi
+  echo "$file"
+}
+
+# Remembers the wallpaper on screen if it is the user's own. Never one of ours.
+remember() {
+  local theme file
+  theme=$(now_theme); file=$(now_background)
+  [[ -n $theme && $theme != */* && -f $file ]] || return 0
+  ours "$file" || printf '%s\n' "$file" >"$mine/$theme"
+}
+
+# On a theme switch Omarchy saves the wallpaper on screen as that theme's background.
+# If that was one of ours, put the user's own choice back in its place.
+repair() {
+  local file theme
+  for file in "$saved"/*; do
+    [[ -f $file ]] && ours "$(<"$file")" || continue
+    theme=${file##*/}
+    if [[ -s $mine/$theme ]]; then cat "$mine/$theme" >"$file"; else rm -f "$file"; fi
+  done
+}
+
+set_background() {
+  [[ $(now_background) == "$(realpath "$1")" ]] && return 0
+  omarchy-theme-bg-set "$1" >/dev/null 2>&1 7>&-
+  # the shell moves the link itself, a moment later
+  for _ in {1..50}; do [[ $(now_background) == "$(realpath "$1")" ]] && return 0; sleep 0.1; done
+  return 1
+}
+
+show() { # show <day>
+  local file look
+  look=$(mode)
+  if ! file=$(draw "$1" "$look"); then put status problem '"draw"'; return 1; fi
+  remember
+  if ! set_background "$file"; then put status problem '"set"'; return 1; fi
+  put status problem '""'
+  put status shown "$(text "$1")"
+  # the other look is then ready when the theme switches between light and dark
+  [[ $look == dark ]] && look=light || look=dark
+  draw "$1" "$look" >/dev/null
+  tidy
+}
+
+# Removes drawings older than two days, except the one on screen and the one a preview goes back to.
+tidy() {
+  local file on_screen
+  on_screen=$(now_background)
+  while IFS= read -r -d '' file; do
+    [[ $(realpath "$file") == "$on_screen" || $file == "$(get status before)" ]] || rm -f "$file"
+  done < <(find "$drawn" -maxdepth 1 -type f -name '*.jpg' -mmin +2880 -print0)
+}
+
+end_preview() { put status preview '""'; put status previewed '""'; put status before '""'; }
+
+refresh() {
+  local before
+  # a preview never lasts into the next day
+  if [[ -n $(get status preview) && $(get status previewed) != "$(today)" ]]; then
+    before=$(get status before)
+    end_preview
+    if ! is_on enabled && ours "$(now_background)"; then
+      if [[ -f $before ]]; then set_background "$before"; else own_wallpaper; fi
+    fi
+  fi
+  is_on enabled || return 0
+  local day
+  day=$(get status preview)
+  show "${day:-$(today)}"
+}
+
+# Applies a changed setting to what is on screen now.
+again() {
+  local day
+  day=$(get status preview)
+  if [[ -n $day ]]; then show "$day"; elif is_on enabled; then show "$(today)"; fi
+}
+
+own_wallpaper() {
+  local file
+  ours "$(now_background)" || return 0
+  file=$(cat "$mine/$(now_theme)" 2>/dev/null)
+  if [[ -f $file ]]; then set_background "$file"; return; fi
+  omarchy-theme-bg-next >/dev/null 2>&1 7>&-   # the file is gone: the theme's first background
+  for _ in {1..50}; do ours "$(now_background)" || return 0; sleep 0.1; done
+  return 1
+}
+
+restore() {
+  put settings enabled false
+  end_preview
+  repair
+  if own_wallpaper; then put status problem '""'; else put status problem '"restore"'; return 1; fi
+}
+
+random() {
+  local n day
+  if [[ -z $(get status preview) ]]; then put status before "$(text "$(now_background)")"; fi
+  n=$((RANDOM % 365 + 1))
+  day=$(date -d "$(today) +$n days" +%F)
+  put status preview "$(text "$day")"
+  put status previewed "$(text "$(today)")"
+  show "$day"
+}
+
+theme() {
+  local name last
+  name=$(now_theme); last=$(get status theme)
+  # Setting the same theme again only moves on from our wallpaper to the theme's first one: not a choice.
+  [[ $name == "$last" && -s $mine/$name ]] && is_on enabled || remember
+  repair
+  put status theme "$(text "$name")"
+  is_on enabled || end_preview
+  refresh
+}
+
+status() {
+  local restorable=false
+  ours "$(now_background)" && restorable=true
+  [[ $(get status restorable) == "$restorable" ]] || put status restorable "$restorable"
+  [[ -n $(get status theme) ]] || put status theme "$(text "$(now_theme)")"
+}
+
+command=${1:-}
+case $command in
+  refresh | today | random | toggle | restore | theme | status) (( $# == 1 )) || { usage >&2; exit 2; } ;;
+  set)
+    case ${2:-}/${3:-} in style/follow | style/light | style/dark | count/on | count/off | quote/on | quote/off) ;; *) usage >&2; exit 2 ;; esac ;;
+  -h | --help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+mkdir -p "$drawn" "$mine"
+exec 7>"$state/lock"
+flock 7   # one at a time, in the order they came
+
+if ! is_set_up && [[ $command != restore ]]; then
+  put status problem '"setup"'
+  status
+  [[ $command == status ]]; exit
+fi
+[[ $(get status problem) != setup ]] || put status problem '""'
+
+result=0
+case $command in
+  refresh) refresh ;;
+  today) end_preview; put settings enabled true; refresh ;;   # showing today means: keep it up to date
+  random) random ;;
+  toggle) end_preview; if is_on enabled; then put settings enabled false; else put settings enabled true; refresh; fi ;;
+  restore) restore ;;
+  theme) theme ;;
+  set)
+    case $2 in style) put settings style "$(text "$3")" ;; *) put settings "$2" "$([[ $3 == on ]] && echo true || echo false)" ;; esac
+    again ;;
+esac || result=$?
+status
+[[ $command == status ]] && jq -cs '.[0] + .[1]' <(cat "$state/settings.json" 2>/dev/null || echo '{}') "$state/status.json"
+exit "$result"

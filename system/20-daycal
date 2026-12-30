@@ -1,0 +1,5 @@
+#!/bin/bash
+# Omarchy runs this after a theme change: DayCal then follows light or dark and puts its wallpaper back.
+helper=$HOME/.config/omarchy/plugins/daycal.wallpaper/daycal
+[[ -x $helper ]] && "$helper" theme
+exit 0
