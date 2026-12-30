@@ -94,9 +94,9 @@ screen 5120 1440; dc refresh; is "32:9" "$(seen)" "2026-12-30 5120x1440 "
 screen 2560 1440 1; dc refresh; is "turned on its side" "$(seen)" "2026-12-30 3840x3072 "
 echo '[{"width":1920,"height":1200,"transform":0},{"width":5120,"height":2160,"transform":0}]' >"$HOME/screens"; dc refresh; is "the largest screen decides" "$(seen)" "2026-12-30 5120x2160 "
 rm "$HOME/screens"; DAYCAL_TODAY=2026-12-31 dc refresh; is "screens unknown: the last shape" "$(seen)" "2026-12-31 5120x2160 "
-screen 5120 2160; touch "$HOME/broken"; DAYCAL_TODAY=2027-03-03 dc refresh; is "drawing fails: the wallpaper stays" "$(seen)" "2026-12-31 5120x2160 "; is "and the menu says so" "$(val status problem)" draw
-rm "$HOME/broken"; DAYCAL_TODAY=2027-03-03 dc refresh; is "works again" "$(val status problem)" ""
-touch -d '5 days ago' "$s"/drawn/*; DAYCAL_TODAY=2027-03-04 dc refresh; is "old drawings are cleaned up" "$(ls "$s/drawn" | wc -l)" 2
+screen 5120 2160; touch "$HOME/broken"; DAYCAL_TODAY=2029-03-03 dc refresh; is "drawing fails: the wallpaper stays" "$(seen)" "2026-12-31 5120x2160 "; is "and the menu says so" "$(val status problem)" draw
+rm "$HOME/broken"; DAYCAL_TODAY=2029-03-03 dc refresh; is "works again" "$(val status problem)" ""
+touch -d '5 days ago' "$s"/drawn/*; DAYCAL_TODAY=2029-03-04 dc refresh; is "old drawings are cleaned up" "$(ls "$s/drawn" | wc -l)" 2
 echo '{broken' >"$s/settings.json"; dc set style light; is "a damaged settings file is replaced" "$(val settings style)" light
 for i in 1 2 3 4 5 6; do dc toggle & done; wait; is "six clicks at once" "$(jq -e . "$s/settings.json" >/dev/null && val settings enabled)" true
 else
