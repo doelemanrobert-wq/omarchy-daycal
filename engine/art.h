@@ -1,16 +1,16 @@
-// What the scenes and the layout share. One picture is drawn at a time, so these are simply globals, as on the Mac.
+// The drawings, the patterns and the full-screen scenes. Each has a name, which quotes.txt, facts.txt and specials.txt use too.
 #pragma once
 #include "kit.h"
-#include "palettes.h"
-#include "year.h"
 
-extern cairo_t* c;                                // current canvas
-extern Pal p;                                     // current palette
-extern RNG g;                                     // seeded per day
-extern F mirror, alpha;                           // mirror: -1 while the art is flipped
-extern int doy, yearDays; extern bool level;      // level: the seesaw on the first day of spring
-extern F top, bot, zoom, slide;                   // the screen, in the coordinates of the scene being drawn
+struct Figure { std::function<void(RNG&)> draw; bool ground = false, big = false; };   // ground: may stand on the lower edge; big: works as a large image
+const std::map<std::string, Figure>& figures();
+/// Fills a block of whole cells.
+struct Pattern { std::string quotes; std::vector<F> sizes; std::function<void(int cols, int rows, F s, RNG& g)> draw; };
+const std::map<std::string, Pattern>& patterns();
+Pattern motif(const std::string& name, F scale, std::vector<F> sizes = {270});
+void full(const std::string& name, RNG& g);       // the subject as a scene that fills the screen
 
-Layer art(const Day& d);                          // draws a day for the current canvas() and dark
-Layer approved(const std::string& scene);
-void drawScene(const std::string& name);          // throws if there is no such scene
+void burst(F x, F y, F r, int n, int h, int tip);
+void leaf(F x, F y, F s, F turn, int h);
+void crescent(F x, F y, F r, int h);
+void star(F x, F y, F r, int h, int points = 4, F waist = 0.32);

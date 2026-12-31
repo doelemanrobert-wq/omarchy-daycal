@@ -1,24 +1,34 @@
-// Plans the year: which scene, colors, quote and layout each day gets. The same on every computer.
+// The random year of this computer, and the wallpaper of each day.
 #pragma once
-#include <cstdint>
-#include <set>
-#include <string>
-#include <vector>
+#include "art.h"
 
-struct RNG {                                      // xorshift64, exactly as on the Mac
-  uint64_t s;
-  uint64_t next() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
-  double u() { return double(next() % 100000) / 100000; }
-  double r(double a, double b) { return a + (b - a) * u(); }
-  int i(int n) { return int((next() >> 7) % uint64_t(n)); }
+struct Year {                                     // finds the special days of any year (Dutch calendar and time)
+  int y;
+  int total() const { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 ? 366 : 365; }
+  int weekday(int m, int d) const;                // 1 is Sunday, 7 is Saturday
+  std::pair<int, int> easter() const;
+  std::string season(int i) const;                // the date a season starts: 0 spring ... 3 winter
+  std::map<std::string, std::string> specials() const;   // date -> name used in specials.txt
 };
+std::string key(int m, int d);                    // "03-20"
+
+enum class Kind { small, pattern, large };
 struct Day {
-  int yr = 2027, total = 365; long seed = 0;
-  int m = 1, d = 1, doy = 1;
-  std::string wd, mon, scene, pal, label, quote;
-  int layout = 0; bool flip = false; int light = 0;
-  std::string date() const;                       // 2027-01-31
+  int y, m, d, doy, total; std::string wd, mon;
+  Kind kind = Kind::small; std::string scene; int pal = 0, turn = 0; std::string label, quote, fact; bool coin = false, special = false; int layout = 0; bool flip = false; uint64_t seed = 0;
+  std::string date() const;
 };
-extern std::string texts;                         // the folder with quotes.txt and specials.txt
-std::vector<Day> plan(int year);                  // throws if the texts cannot be read
-extern const std::set<std::string> bands, noFlip, ownLight;
+extern std::string texts;                         // the folder with quotes.txt, facts.txt and specials.txt
+std::vector<std::string> everyText();
+std::string subject(const std::string& scene);
+/// `mac` is the random number this computer made for itself; the same number always gives the same year.
+std::vector<Day> plan(int year, uint64_t mac);
+/// Day `i` made anew `n` times. Everything changes, also on a special day; only its name stays.
+Day remake(const std::vector<Day>& year, int i, uint64_t mac, int n);
+
+enum class Words { quotes, facts, both, none };
+extern Words words;
+extern bool showDay, showDate, showCount;
+std::vector<std::string> wrap(const std::string& s);
+/// The finished drawing; the caller destroys it.
+cairo_surface_t* compose(const Day& t, int width, int height);

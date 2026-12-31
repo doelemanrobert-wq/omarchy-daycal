@@ -11,20 +11,29 @@ state=$HOME/.local/state/daycal
 drawn=$state/drawn       # our own images; anything outside this folder is the user's
 mine=$state/mine         # the user's own wallpaper, one file per theme
 saved=$omarchy/theme-backgrounds
-version=1                # raise when a design changes, so older drawings are not used again
+version=2                # raise when a design changes, so older drawings are not used again
+
+here_is=https://github.com/doelemanrobert-wq/omarchy-daycal
+newest=https://raw.githubusercontent.com/doelemanrobert-wq/omarchy-daycal/main/manifest.json
+fonts=("Nimbus Sans" "Questrial" "Plus Jakarta Sans" "Montserrat" "Ubuntu" "Lora" "Merriweather" "Poiret One")   # the same as in engine/type.cpp
 
 usage() {
   cat <<'U'
 Usage: daycal <command>
   refresh            show today's wallpaper, if the daily change is on
-  today              show today's wallpaper and turn the daily change on
-  random             preview a random day; it ends when the day ends
+  shuffle            make a completely different wallpaper for today
+  previous           go one shuffle back
   toggle             turn the daily change on or off
+  show full|clean    show everything, or no text at all
   set style follow|light|dark
-  set count on|off   day count and days to go
-  set quote on|off
+  set day|date|count on|off
+  set words quotes|facts|both|none
+  set font <name>    Nimbus Sans, Questrial, Plus Jakarta Sans, Montserrat, Ubuntu, Lora, Merriweather or Poiret One
+  set updates on|off look for a new version once a day
   restore            put the user's own wallpaper back and turn the daily change off
   theme              a new Omarchy theme was set (used by the theme hook)
+  check              look for a new version, at most once a day; the only command that goes online
+  page               open DayCal's page in the browser
   status             update and print the status
 U
 }
@@ -45,6 +54,17 @@ put() { # put <file> <key> <json value>
   jq -c --arg k "$2" --argjson v "$3" '.[$k] = $v' <<<"$old" >"$file.new" && mv "$file.new" "$file"
 }
 text() { jq -cn --arg v "$1" '$v'; }
+words() { local w; w=$(get settings words); echo "${w:-quotes}"; }
+font() { local f; f=$(get settings font); echo "${f:-${fonts[0]}}"; }
+# how often the user shuffled today
+shuffles() { local n=0; [[ $(get status shuffled) != "$(today)" ]] || n=$(get status shuffles); [[ $n =~ ^[0-9]+$ ]] && echo "$n" || echo 0; }
+
+# This computer's own number: it decides which year of wallpapers it gets. Made once.
+number() {
+  [[ $(cat "$state/number" 2>/dev/null) =~ ^[0-9]+$ ]] || od -An -N8 -tu8 /dev/urandom | tr -d ' \n' >"$state/number"
+  cat "$state/number"
+}
+
 is_on() { [[ $(get settings "$1") != false ]]; }   # everything is on until it is turned off
 
 # The largest connected screen decides the shape: Omarchy shows one image on every screen.
@@ -67,20 +87,24 @@ mode() {
   [[ $(omarchy-theme-color mode 2>/dev/null) == light ]] && echo light || echo dark
 }
 
-# Draws a day unless it is there already, and prints the file.
-draw() { # draw <day> <light|dark>
-  local w h file part options=() name=$2
+# Draws today unless it is there already, and prints the file.
+draw() { # draw <light|dark>
+  local w h file part day n look options=()
+  day=$(today); n=$(shuffles)
   read -r w h < <(shape)
-  [[ $2 == dark ]] && options+=(--dark)
-  is_on count || { options+=(--nocount); name+=-nocount; }
-  is_on quote || { options+=(--noquote); name+=-noquote; }
-  file=$drawn/$1-$name-${w}x$h-v$version.jpg
+  [[ $1 == light ]] || options+=(--dark)
+  is_on day || options+=(--noday)
+  is_on date || options+=(--nodate)
+  is_on count || options+=(--nocount)
+  options+=(--words "$(words)" --font "$(font)")
+  ((n == 0)) || options+=(--again "$n")
+  look=$(printf '%s' "${options[*]}" | tr -cs 'A-Za-z0-9' '-')   # the name says everything that decides how it looks
+  file=$drawn/$day$look-${w}x$h-v$version.png
   if [[ ! -s $file ]]; then
-    part=$drawn/.$$.jpg
-    export DAYCAL_TEXTS=$here/texts
+    part=$drawn/.$$.png
     # after an update of the plugin: build the new version, or keep using the old one if that fails
     [[ -n ${DAYCAL_DRAW:-} ]] || "$here/build.sh" >"$state/build.log" 2>&1 7>&-
-    if ! timeout 60 "${DAYCAL_DRAW:-$here/draw}" "$1" "$w" "$h" "$part" "${options[@]}" 2>"$state/draw.log" || ! mv "$part" "$file"; then
+    if ! timeout 60 "${DAYCAL_DRAW:-$here/draw}" "$day" "$w" "$h" "$part" --mac "$(number)" "${options[@]}" 2>"$state/draw.log" || ! mv "$part" "$file"; then
       rm -f "$part"
       return 1
     fi
@@ -115,52 +139,45 @@ set_background() {
   return 1
 }
 
-show() { # show <day>
+show() {
   local file look
   look=$(mode)
-  if ! file=$(draw "$1" "$look"); then put status problem '"draw"'; return 1; fi
+  if ! file=$(draw "$look"); then put status problem '"draw"'; return 1; fi
   remember
   if ! set_background "$file"; then put status problem '"set"'; return 1; fi
   put status problem '""'
-  put status shown "$(text "$1")"
   # the other look is then ready when the theme switches between light and dark
   [[ $look == dark ]] && look=light || look=dark
-  draw "$1" "$look" >/dev/null
+  draw "$look" >/dev/null
   tidy
 }
 
-# Removes drawings older than two days, except the one on screen and the one a preview goes back to.
+# Removes drawings older than two days, except the one on screen.
 tidy() {
   local file on_screen
   on_screen=$(now_background)
   while IFS= read -r -d '' file; do
-    [[ $(realpath "$file") == "$on_screen" || $file == "$(get status before)" ]] || rm -f "$file"
-  done < <(find "$drawn" -maxdepth 1 -type f -name '*.jpg' -mmin +2880 -print0)
+    [[ $(realpath "$file") == "$on_screen" ]] || rm -f "$file"
+  done < <(find "$drawn" -maxdepth 1 -type f \( -name '*.png' -o -name '*.jpg' \) -mmin +2880 -print0)
 }
 
-end_preview() { put status preview '""'; put status previewed '""'; put status before '""'; }
+refresh() { is_on enabled || return 0; show; }
 
-refresh() {
-  local before
-  # a preview never lasts into the next day
-  if [[ -n $(get status preview) && $(get status previewed) != "$(today)" ]]; then
-    before=$(get status before)
-    end_preview
-    if ! is_on enabled && ours "$(now_background)"; then
-      if [[ -f $before ]]; then set_background "$before"; else own_wallpaper; fi
-    fi
-  fi
-  is_on enabled || return 0
-  local day
-  day=$(get status preview)
-  show "${day:-$(today)}"
+# Another version of today. Asking for one means: the daily change is wanted, so it is turned on.
+shuffle() { # shuffle <1|-1>
+  local n; n=$(($(shuffles) + $1)); ((n >= 0)) || return 0
+  put status shuffled "$(text "$(today)")"
+  put status shuffles "$n"
+  put settings enabled true
+  show
 }
 
-# Applies a changed setting to what is on screen now.
-again() {
-  local day
-  day=$(get status preview)
-  if [[ -n $day ]]; then show "$day"; elif is_on enabled; then show "$(today)"; fi
+full_or_clean() {
+  local part on=true w
+  if [[ $1 == full ]]; then w=$(get settings lastWords); w=${w:-quotes}; [[ $(words) == none ]] || w=$(words); else on=false; w=none; [[ $(words) == none ]] || put settings lastWords "$(text "$(words)")"; fi
+  for part in day date count; do put settings "$part" "$on"; done
+  put settings words "$(text "$w")"
+  refresh
 }
 
 own_wallpaper() {
@@ -175,19 +192,8 @@ own_wallpaper() {
 
 restore() {
   put settings enabled false
-  end_preview
   repair
   if own_wallpaper; then put status problem '""'; else put status problem '"restore"'; return 1; fi
-}
-
-random() {
-  local n day
-  if [[ -z $(get status preview) ]]; then put status before "$(text "$(now_background)")"; fi
-  n=$((RANDOM % 365 + 1))
-  day=$(date -d "$(today) +$n days" +%F)
-  put status preview "$(text "$day")"
-  put status previewed "$(text "$(today)")"
-  show "$day"
 }
 
 theme() {
@@ -197,28 +203,58 @@ theme() {
   [[ $name == "$last" && -s $mine/$name ]] && is_on enabled || remember
   repair
   put status theme "$(text "$name")"
-  is_on enabled || end_preview
   refresh
 }
 
+installed() { jq -r .version "$here/manifest.json" 2>/dev/null; }
+newer() { [[ $1 =~ ^[0-9]+(\.[0-9]+){1,2}$ && $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]; }
+
+# Asks GitHub for the newest version number, once a day. It sends nothing about you and never downloads or installs anything else.
+check() {
+  local found
+  is_on updates && [[ $(get status checked) != "$(today)" ]] || return 0
+  found=$(curl -fsSL --proto '=https' --max-time 10 --max-filesize 100000 --retry 5 --retry-delay 6 --retry-all-errors "$newest" 2>/dev/null | jq -r '.version // empty' 2>/dev/null)
+  [[ -n $found ]] || return 0   # offline: try again next time
+  flock 7
+  put status checked "$(text "$(today)")"
+  put status latest "$(text "$found")"
+  if newer "$found" "$(installed)" && [[ $(get status announced) != "$found" ]]; then
+    put status announced "$(text "$found")"
+    notify-send -a DayCal "DayCal $found is available" "Open the DayCal menu in the bar to see how to update." 7>&- 2>/dev/null
+  fi
+  status
+}
+
+note() { [[ $(get status "$1") == "$2" ]] || put status "$1" "$3"; }   # only writes what changed
 status() {
-  local restorable=false
+  local restorable=false previous=false update=""
   ours "$(now_background)" && restorable=true
-  [[ $(get status restorable) == "$restorable" ]] || put status restorable "$restorable"
+  (($(shuffles) == 0)) || previous=true
+  is_on updates && newer "$(get status latest)" "$(installed)" && update=$(get status latest)
+  note restorable "$restorable" "$restorable"; note previous "$previous" "$previous"; note update "$update" "$(text "$update")"
   [[ -n $(get status theme) ]] || put status theme "$(text "$(now_theme)")"
 }
 
 command=${1:-}
 case $command in
-  refresh | today | random | toggle | restore | theme | status) (( $# == 1 )) || { usage >&2; exit 2; } ;;
+  refresh | shuffle | previous | toggle | restore | theme | check | page | status) (($# == 1)) || { usage >&2; exit 2; } ;;
+  show) [[ $# == 2 && ($2 == full || $2 == clean) ]] || { usage >&2; exit 2; } ;;
   set)
-    case ${2:-}/${3:-} in style/follow | style/light | style/dark | count/on | count/off | quote/on | quote/off) ;; *) usage >&2; exit 2 ;; esac ;;
+    (($# == 3)) || { usage >&2; exit 2; }
+    case $2/$3 in
+      style/follow | style/light | style/dark | words/quotes | words/facts | words/both | words/none) ;;
+      day/on | day/off | date/on | date/off | count/on | count/off | updates/on | updates/off) ;;
+      font/*) known=no; for f in "${fonts[@]}"; do [[ $f != "$3" ]] || known=yes; done; [[ $known == yes ]] || { usage >&2; exit 2; } ;;
+      *) usage >&2; exit 2 ;;
+    esac ;;
   -h | --help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
+[[ $command != page ]] || exec xdg-open "$here_is#update"
 
 mkdir -p "$drawn" "$mine"
 exec 7>"$state/lock"
+[[ $command != check ]] || { check; exit; }   # waits for the internet without holding the others up
 flock 7   # one at a time, in the order they came
 
 if ! is_set_up && [[ $command != restore ]]; then
@@ -227,18 +263,28 @@ if ! is_set_up && [[ $command != restore ]]; then
   [[ $command == status ]]; exit
 fi
 [[ $(get status problem) != setup ]] || put status problem '""'
+# version 1 only knew a quote or no quote
+if [[ -n $(get settings quote) ]]; then
+  is_on quote || put settings words '"none"'
+  old=$(jq -c 'del(.quote)' "$state/settings.json") && printf '%s\n' "$old" >"$state/settings.json.new" && mv "$state/settings.json.new" "$state/settings.json"
+fi
 
 result=0
 case $command in
   refresh) refresh ;;
-  today) end_preview; put settings enabled true; refresh ;;   # showing today means: keep it up to date
-  random) random ;;
-  toggle) end_preview; if is_on enabled; then put settings enabled false; else put settings enabled true; refresh; fi ;;
+  shuffle) shuffle 1 ;;
+  previous) shuffle -1 ;;
+  toggle) if is_on enabled; then put settings enabled false; else put settings enabled true; refresh; fi ;;
+  show) full_or_clean "$2" ;;
   restore) restore ;;
   theme) theme ;;
   set)
-    case $2 in style) put settings style "$(text "$3")" ;; *) put settings "$2" "$([[ $3 == on ]] && echo true || echo false)" ;; esac
-    again ;;
+    case $2 in
+      style | font) put settings "$2" "$(text "$3")" ;;
+      words) [[ $3 != none || $(words) == none ]] || put settings lastWords "$(text "$(words)")"; put settings words "$(text "$3")" ;;
+      *) put settings "$2" "$([[ $3 == on ]] && echo true || echo false)" ;;
+    esac
+    [[ $2 == updates ]] || refresh ;;
 esac || result=$?
 status
 [[ $command == status ]] && jq -cs '.[0] + .[1]' <(cat "$state/settings.json" 2>/dev/null || echo '{}') "$state/status.json"

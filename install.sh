@@ -14,6 +14,7 @@ command -v omarchy >/dev/null || stop "DayCal needs Omarchy."
 [[ -f ${DAYCAL_FONT:-/usr/share/fonts/gsfonts/NimbusSans-Regular.otf} ]] ||
   stop "DayCal needs the font Nimbus Sans. Install it first with: omarchy pkg add gsfonts"
 
+for c in jq curl g++ pkgconf; do command -v $c >/dev/null || stop "DayCal needs $c. The README lists what to install first."; done
 "$here/build.sh"
 mkdir -p "$units" "$hooks"
 install -m 644 "$here/system/daycal.service" "$here/system/daycal.timer" "$units/"

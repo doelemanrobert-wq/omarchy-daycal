@@ -1,61 +1,86 @@
-// Drawing kit, the Linux counterpart of engine/kit.swift of the Mac app and fit.swift.
-// Design space 2560x1080, y down. S = 2 gives 5120x2160. See canvas() for other shapes.
+// DayCal's drawing kit: flat shapes on a flat ground. The Linux counterpart of kit.swift, palettes.swift and fonts.swift
+// of the Mac app. Design units, y down; the short side is always at least 1080.
 #pragma once
 #include <cairo.h>
+#include <cmath>
+#include <cstdint>
 #include <functional>
-#include <memory>
+#include <initializer_list>
+#include <map>
 #include <string>
-#include <utility>
 #include <vector>
 
 using F = double;
-struct Pt { F x, y; };
-struct Color { F r, g, b, a; };
-using Layer = std::shared_ptr<cairo_surface_t>;   // the whole canvas, 32-bit float per channel, sRGB
-/// A shape. With a width it is a stroke of that width (a wire, a ring), otherwise it is filled.
+using Fn = std::function<void()>;
+constexpr F PI = 3.14159265358979323846;
+
+/// The same random numbers as on the Mac, so the same settings give the same wallpaper.
+/// Never use one twice in a single call: C++ may work out the arguments in any order.
+struct RNG {
+  uint64_t s;
+  explicit RNG(uint64_t v);
+  uint64_t next();
+  int i(int n);                                   // with nothing to choose it gives 0
+  F u();
+  F f(F a, F b) { return a + (b - a) * u(); }
+  template <class T> T pick(const std::vector<T>& a) { return a[i(int(a.size()))]; }
+};
+
+/// one item of a short list
+template <class T> T of(std::initializer_list<T> l, int i) { return l.begin()[i]; }
+
+struct P { F x, y; };
+struct XYR { F x, y, r; };
+struct XYH { F x, y; int h; };
+
+// colors: ground G, ink K, three colors A B C and a neutral D
+extern int G, K, A, B, C, D;
+extern bool dark;
+constexpr int cream = 0xF1E9DA, coal = 0x1B1A18;
+struct Pal { std::string name; int bg, night, ink; std::vector<int> s; };
+extern const std::vector<Pal> pals;
+void use(const Pal& p, int turn);
+int mix(int a, int b, F t);
+F lum(int h);
+F contrast(int a, int b);
+inline int shade(int h) { return mix(h, coal, 0.22); }
+
+// shapes; angles are in degrees and run clockwise on the screen: 0 is right, 270 is up
+extern F W, H;
+extern cairo_t* c;
 struct Path {
-  std::function<void(cairo_t*)> add; F width = 0; cairo_line_cap_t cap = CAIRO_LINE_CAP_ROUND;
-  void operator()(cairo_t* c) const { add(c); }   // adds itself to the current path
+  std::vector<std::function<void(cairo_t*)>> steps;
+  Path& move(F x, F y); Path& to(F x, F y); Path& quad(F x, F y, F cx, F cy); Path& curve(F x, F y, F ax, F ay, F bx, F by);
+  Path& arc(F x, F y, F r, F a, F b); Path& back(F x, F y, F r, F a, F b);   // back: the other way round
+  Path& close(); Path& add(const Path& p);
+  void trace(cairo_t* c) const;
 };
-struct Stop { F at; Color c; };
-
-extern F W, H, S;
-extern bool dark, showCount, showQuote;
-void canvas(F pixels, F ratio);
-inline F X() { return W - 2560; }                 // extra width (32:9)
-inline F E() { return H - 1080; }                 // extra height (16:9, 16:10)
-F grow(F most);
-inline F capY() { return E() * 0.06; }
-inline F textBottom() { return H - 88 - E() * 0.2; }
-void spreadLight(cairo_t* x);
-
-Color col(int hex, F a = 1);
-void ink(cairo_t* c, Color k);
-Layer layer(const std::function<void(cairo_t*)>& draw);
-void put(cairo_t* c, const Layer& i);
-Layer blur(const Layer& i, F sigma);              // sigma in design units
-void fillPath(cairo_t* c, const Path& q);         // fills or strokes with the current color
-Pt boundsMin(cairo_t* c, const Path& q, Pt& max); // the visible extent of a shape
-/// The shadow a shape throws: dx, dy and sigma are in design units on the screen, whatever the scene's own scale.
-void shadow(cairo_t* c, const Path& q, Color k, F dx, F dy, F sigma);
-void lin(cairo_t* c, Pt a, Pt b, const std::vector<Stop>& s);
-
-Path circ(F x, F y, F r);
 Path box(F x, F y, F w, F h);
-Path poly(std::vector<Pt> v);
+Path circ(F x, F y, F r);
+Path oval(F x, F y, F a, F b);
+Path poly(const std::vector<P>& p);
+Path pie(F x, F y, F r, F a, F b);
+Path rounded(F x, F y, F w, F h, F r);
+void fill(const Path& p, int h, bool evenOdd = false);
+void stroke(const Path& p, F w, int h, bool round = false);
+void arc(F x, F y, F r, F a, F b, F w, int h, bool round = false);
+void line(const std::vector<P>& p, F w, int h, bool round = false);
+void inside(const Path& p, const Fn& f);
+void at(F x, F y, F s, F turn, bool flip, const Fn& f);
+inline void at(F x, F y, F s, F turn, const Fn& f) { at(x, y, s, turn, false, f); }
+inline void at(F x, F y, F s, const Fn& f) { at(x, y, s, 0, false, f); }
+inline void at(F x, F y, const Fn& f) { at(x, y, 1, 0, false, f); }
+void lifted(const Path& p, int h);                // the only shadow in the system: one sheet lying on another
 
-// Type. Helvetica Neue is the original; a Face says how to set another font so it takes the same room.
+// type
 struct Face {
-  std::string file;
-  F scale;                                        // makes the capitals as tall as Helvetica Neue's
-  F big, small;                                   // extra letter spacing, in em
+  std::string name, file, small;                  // small: another file for the small text
+  std::vector<std::pair<std::string, F>> big, text;   // settings of a variable font, for the large date and for the small text
+  F scale = 1, smallScale = 1, track = -0.035, smallTrack = 0, bolder = 0, space = 0;   // bolder thickens small text, space widens the gap between words
 };
-extern Face face;                                 // Nimbus Sans
-bool loadFace(const std::string& file);
-void text(cairo_t* c, const std::string& t, F x, F base, F size, Color k, F kern = 0);
-/// Big type is lined up on the visible ink, not on the letter box.
-void inkLeft(cairo_t* c, const std::string& t, F x, F base, F size, Color k, F kern);
-void inkRight(cairo_t* c, const std::string& t, F x, F base, F size, Color k, F kern);
-Pt inkSpan(const std::string& t, F size, F kern, bool big);   // left and right edge of the ink when drawn at 0
-
-bool save(const Layer& i, int seed, const std::string& file);  // paper grain, then JPEG
+extern std::vector<Face> faces;
+extern const Face* face;
+extern std::string fontFolder;
+void text(const std::string& s, F x, F y, F size, F track = 0);
+F width(const std::string& s, F size, F track);
+bool canWrite(const std::string& s);              // false when the chosen font lacks a letter

@@ -6,6 +6,7 @@ ConditionFileIsExecutable=%h/.config/omarchy/plugins/daycal.wallpaper/daycal
 [Service]
 Type=oneshot
 ExecStart=%h/.config/omarchy/plugins/daycal.wallpaper/daycal refresh
+ExecStart=-%h/.config/omarchy/plugins/daycal.wallpaper/daycal check
 
 [Install]
 WantedBy=graphical-session.target

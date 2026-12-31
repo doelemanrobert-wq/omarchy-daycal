@@ -48,7 +48,7 @@ BarWidget {
     tooltipText: strings.t(root.on ? "tooltip.on" : "tooltip.off")
     iconComponent: Component { Mark { color: button.foreground } }
     onPressed: function(mouseButton) {
-      if (!root.popupOpen) { menu.today = new Date(); root.run(["status"]) }
+      if (!root.popupOpen) { menu.today = new Date(); menu.choosingFont = false; root.run(["status"]) }
       root.popupOpen = !root.popupOpen
     }
   }

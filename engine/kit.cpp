@@ -1,216 +1,71 @@
 #include "kit.h"
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cairo-ft.h>
-#include <hb-ft.h>
-#include <jpeglib.h>
-#include <thread>
+#include <cstring>
 
-F W = 2560, H = 1080, S = 1;
-bool dark = false, showCount = true, showQuote = true;
+RNG::RNG(uint64_t v) : s((v + 0x9E3779B97F4A7C15ull) * 0xBF58476D1CE4E5B9ull) { if (!s) s = 1; for (int k = 0; k < 8; k++) next(); }
+uint64_t RNG::next() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+int RNG::i(int n) { return int((next() >> 7) % uint64_t(std::max(1, n))); }
+F RNG::u() { return F(next() >> 7 & 0xFFFFF) / 0x100000; }
 
-void canvas(F pixels, F ratio) {
-  if (ratio > 2.5) { H = 1080; W = 1080 * ratio; } else { W = 2560; H = W / ratio; }
-  S = pixels / W;
+int mix(int a, int b, F t) { int o = 0; for (int s : {16, 8, 0}) { F x = a >> s & 255, y = b >> s & 255; o |= int(std::round(x + (y - x) * t)) << s; } return o; }
+F lum(int h) { auto l = [](int v) { F x = v / 255.0; return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * l(h >> 16 & 255) + 0.7152 * l(h >> 8 & 255) + 0.0722 * l(h & 255); }
+F contrast(int a, int b) { F x = lum(a), y = lum(b); return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05); }
+
+F W = 2560, H = 1080;
+cairo_t* c = nullptr;
+static void ink(int h) { cairo_set_source_rgb(c, (h >> 16 & 255) / 255.0, (h >> 8 & 255) / 255.0, (h & 255) / 255.0); }
+
+Path& Path::move(F x, F y) { steps.push_back([=](cairo_t* c) { cairo_move_to(c, x, y); }); return *this; }
+Path& Path::to(F x, F y) { steps.push_back([=](cairo_t* c) { cairo_line_to(c, x, y); }); return *this; }
+Path& Path::curve(F x, F y, F ax, F ay, F bx, F by) { steps.push_back([=](cairo_t* c) { cairo_curve_to(c, ax, ay, bx, by, x, y); }); return *this; }
+Path& Path::quad(F x, F y, F cx, F cy) {
+  steps.push_back([=](cairo_t* c) { F u, v; cairo_get_current_point(c, &u, &v); cairo_curve_to(c, u + (cx - u) * 2 / 3, v + (cy - v) * 2 / 3, x + (cx - x) * 2 / 3, y + (cy - y) * 2 / 3, x, y); });
+  return *this;
 }
-F grow(F most) { return 1 + (most - 1) * std::min(1.0, E() / 520); }
-void spreadLight(cairo_t* x) { F k = H / 1080; cairo_translate(x, -(k - 1) * W / 2, 0); cairo_scale(x, k * W / 2560, k); }
+Path& Path::arc(F x, F y, F r, F a, F b) { steps.push_back([=](cairo_t* c) { cairo_arc(c, x, y, r, a * PI / 180, b * PI / 180); }); return *this; }
+Path& Path::back(F x, F y, F r, F a, F b) { steps.push_back([=](cairo_t* c) { cairo_arc_negative(c, x, y, r, a * PI / 180, b * PI / 180); }); return *this; }
+Path& Path::close() { steps.push_back([](cairo_t* c) { cairo_close_path(c); }); return *this; }
+Path& Path::add(const Path& p) { steps.insert(steps.end(), p.steps.begin(), p.steps.end()); return *this; }
+void Path::trace(cairo_t* c) const { cairo_new_path(c); for (auto& s : steps) s(c); }
 
-Color col(int h, F a) { return {(h >> 16 & 255) / 255.0, (h >> 8 & 255) / 255.0, (h & 255) / 255.0, a}; }
-void ink(cairo_t* c, Color k) { cairo_set_source_rgba(c, k.r, k.g, k.b, k.a); }
-
-Layer layer(const std::function<void(cairo_t*)>& draw) {
-  Layer s(cairo_image_surface_create(CAIRO_FORMAT_RGBA128F, std::lround(W * S), std::lround(H * S)), cairo_surface_destroy);
-  cairo_t* c = cairo_create(s.get());
-  cairo_scale(c, S, S);
-  cairo_set_antialias(c, CAIRO_ANTIALIAS_BEST);
-  draw(c);
-  if (cairo_status(c) != CAIRO_STATUS_SUCCESS) { fprintf(stderr, "drawing failed: %s\n", cairo_status_to_string(cairo_status(c))); exit(1); }
-  cairo_destroy(c);
-  cairo_surface_flush(s.get());
-  return s;
+Path box(F x, F y, F w, F h) { return Path().move(x, y).to(x + w, y).to(x + w, y + h).to(x, y + h).close(); }
+Path circ(F x, F y, F r) { return Path().move(x + r, y).arc(x, y, r, 0, 360).close(); }
+Path oval(F x, F y, F a, F b) {
+  Path p;
+  p.steps.push_back([=](cairo_t* c) { cairo_matrix_t m; cairo_get_matrix(c, &m); cairo_new_sub_path(c); cairo_translate(c, x, y); cairo_scale(c, a, b); cairo_arc(c, 0, 0, 1, 0, 2 * PI); cairo_set_matrix(c, &m); cairo_close_path(c); });
+  return p;
 }
-void put(cairo_t* c, const Layer& i) {
-  cairo_save(c); cairo_identity_matrix(c); cairo_set_source_surface(c, i.get(), 0, 0); cairo_paint(c); cairo_restore(c);
-}
+Path poly(const std::vector<P>& v) { Path p; for (size_t i = 0; i < v.size(); i++) i ? p.to(v[i].x, v[i].y) : p.move(v[i].x, v[i].y); return p.close(); }
+Path pie(F x, F y, F r, F a, F b) { return Path().move(x, y).arc(x, y, r, a, b).close(); }
+Path rounded(F x, F y, F w, F h, F r) { return Path().move(x + r, y).arc(x + w - r, y + r, r, 270, 360).arc(x + w - r, y + h - r, r, 0, 90).arc(x + r, y + h - r, r, 90, 180).arc(x + r, y + r, r, 180, 270).close(); }
 
-static void parallel(int n, const std::function<void(int, int)>& f) {
-  int k = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
-  std::vector<std::thread> t;
-  for (int i = 0; i < k; i++) t.emplace_back(f, int(int64_t(n) * i / k), int(int64_t(n) * (i + 1) / k));
-  for (auto& x : t) x.join();
+void fill(const Path& p, int h, bool evenOdd) { p.trace(c); ink(h); cairo_set_fill_rule(c, evenOdd ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING); cairo_fill(c); }
+void stroke(const Path& p, F w, int h, bool round) {
+  p.trace(c); ink(h); cairo_set_line_width(c, w);
+  cairo_set_line_cap(c, round ? CAIRO_LINE_CAP_ROUND : CAIRO_LINE_CAP_BUTT); cairo_set_line_join(c, round ? CAIRO_LINE_JOIN_ROUND : CAIRO_LINE_JOIN_MITER);
+  cairo_stroke(c);
 }
+void arc(F x, F y, F r, F a, F b, F w, int h, bool round) { stroke(Path().arc(x, y, r, a, b), w, h, round); }
+void line(const std::vector<P>& v, F w, int h, bool round) { Path p; for (size_t i = 0; i < v.size(); i++) i ? p.to(v[i].x, v[i].y) : p.move(v[i].x, v[i].y); stroke(p, w, h, round); }
+void inside(const Path& p, const Fn& f) { cairo_save(c); p.trace(c); cairo_set_fill_rule(c, CAIRO_FILL_RULE_WINDING); cairo_clip(c); f(); cairo_restore(c); }
+void at(F x, F y, F s, F turn, bool flip, const Fn& f) { cairo_save(c); cairo_translate(c, x, y); cairo_rotate(c, turn * PI / 180); cairo_scale(c, flip ? -s : s, s); f(); cairo_restore(c); }
 
-// A real Gaussian over K channels. Wide ones are done on a reduced copy, which looks the same and is much faster.
-// Edges continue outwards, so nothing darkens along the border.
-template <int K> static void gauss(const float* src, int st, int w, int h, float* dst, int dt, F sigma) {
-  auto run = [&](int n, const std::function<void(int, int)>& fn) { if (size_t(w) * h > 100000) parallel(n, fn); else fn(0, n); };
-  int f = 1; while (sigma / (f * 2) >= 6) f *= 2;
-  int sw = (w + f - 1) / f, sh = (h + f - 1) / f;
-  std::vector<float> a(size_t(sw) * sh * K), b(a.size());
-  run(sh, [&](int y0, int y1) {
-    for (int y = y0; y < y1; y++) for (int x = 0; x < sw; x++) {
-      float v[K] = {};
-      for (int j = 0; j < f; j++) for (int i = 0; i < f; i++) {
-        const float* q = src + size_t(std::min(h - 1, y * f + j)) * st + std::min(w - 1, x * f + i) * K;
-        for (int k = 0; k < K; k++) v[k] += q[k];
-      }
-      for (int k = 0; k < K; k++) a[(size_t(y) * sw + x) * K + k] = v[k] / (f * f);
-    }
-  });
-  // the reducing and enlarging blur a little too: take that off
-  F s = std::sqrt(std::max(0.01, sigma * sigma / (f * f) - (f > 1 ? 1 / 12.0 + 1 / 6.0 : 0)));
-  int n = std::ceil(s * 3.5);
-  std::vector<float> g(n + 1); F sum = 0;
-  for (int i = 0; i <= n; i++) { g[i] = std::exp(-i * i / (2 * s * s)); sum += i ? 2 * g[i] : g[i]; }
-  for (auto& v : g) v /= sum;
-  auto pass = [&](std::vector<float>& from, std::vector<float>& to, bool across) {
-    run(sh, [&](int y0, int y1) {
-      for (int y = y0; y < y1; y++) for (int x = 0; x < sw; x++) {
-        float v[K] = {};
-        for (int i = -n; i <= n; i++) {
-          int xx = across ? std::clamp(x + i, 0, sw - 1) : x, yy = across ? y : std::clamp(y + i, 0, sh - 1);
-          const float* q = &from[(size_t(yy) * sw + xx) * K]; float m = g[std::abs(i)];
-          for (int k = 0; k < K; k++) v[k] += q[k] * m;
-        }
-        for (int k = 0; k < K; k++) to[(size_t(y) * sw + x) * K + k] = v[k];
-      }
-    });
+/// A soft shadow just below the shape: its outline, blurred three times (close to a Gaussian).
+void lifted(const Path& p, int h) {
+  cairo_matrix_t m; cairo_get_matrix(c, &m); F k = m.xx == 0 ? 1 : std::abs(m.xx), sigma = 20 * k, x0, y0, x1, y1;
+  p.trace(c); cairo_path_extents(c, &x0, &y0, &x1, &y1); F l = 1e9, t = 1e9, r = -1e9, b = -1e9;
+  for (P q : {P{x0, y0}, P{x1, y0}, P{x0, y1}, P{x1, y1}}) { cairo_user_to_device(c, &q.x, &q.y); l = std::min(l, q.x); t = std::min(t, q.y); r = std::max(r, q.x); b = std::max(b, q.y); }
+  int e = int(std::ceil(sigma * 3)) + 2, w = int(r - l) + 2 * e + 2, n = int(b - t) + 2 * e + 2; F ox = std::floor(l) - e, oy = std::floor(t) - e;
+  cairo_surface_t* mask = cairo_image_surface_create(CAIRO_FORMAT_A8, w, n); cairo_t* a = cairo_create(mask);
+  cairo_matrix_t q = m; q.x0 -= ox; q.y0 -= oy; cairo_set_matrix(a, &q); p.trace(a); cairo_fill(a); cairo_destroy(a); cairo_surface_flush(mask);
+  unsigned char* px = cairo_image_surface_get_data(mask); int st = cairo_image_surface_get_stride(mask), d = std::max(1, int(std::sqrt(4 * sigma * sigma + 1) / 2));
+  auto soften = [&](unsigned char* v, int count, int step) {
+    std::vector<int> o(count); for (int i = 0; i < count; i++) o[i] = v[i * step];
+    int sum = 0; for (int i = 0; i <= d && i < count; i++) sum += o[i];
+    for (int i = 0; i < count; i++) { v[i * step] = (unsigned char)(sum / (2 * d + 1)); if (i + d + 1 < count) sum += o[i + d + 1]; if (i - d >= 0) sum -= o[i - d]; }
   };
-  pass(a, b, true); pass(b, a, false);
-  run(h, [&](int y0, int y1) {
-    for (int y = y0; y < y1; y++) {
-      float v = std::clamp((y + 0.5f) / f - 0.5f, 0.f, float(sh - 1)); int j = std::min(int(v), std::max(0, sh - 2)), j2 = std::min(j + 1, sh - 1); v -= j;
-      for (int x = 0; x < w; x++) {
-        float u = std::clamp((x + 0.5f) / f - 0.5f, 0.f, float(sw - 1)); int i = std::min(int(u), std::max(0, sw - 2)), i2 = std::min(i + 1, sw - 1); u -= i;
-        for (int k = 0; k < K; k++) {
-          auto at = [&](int yy, int xx) { return a[(size_t(yy) * sw + xx) * K + k]; };
-          dst[size_t(y) * dt + x * K + k] = (at(j, i) * (1 - u) + at(j, i2) * u) * (1 - v) + (at(j2, i) * (1 - u) + at(j2, i2) * u) * v;
-        }
-      }
-    }
-  });
-}
-Layer blur(const Layer& in, F r) {
-  int w = cairo_image_surface_get_width(in.get()), h = cairo_image_surface_get_height(in.get()), st = cairo_image_surface_get_stride(in.get()) / 4;
-  Layer out(cairo_image_surface_create(CAIRO_FORMAT_RGBA128F, w, h), cairo_surface_destroy);
-  gauss<4>((const float*)cairo_image_surface_get_data(in.get()), st, w, h, (float*)cairo_image_surface_get_data(out.get()), st, r * S);
-  cairo_surface_mark_dirty(out.get());
-  return out;
-}
-
-void fillPath(cairo_t* c, const Path& q) {
-  cairo_new_path(c); q(c);
-  if (q.width > 0) { cairo_set_line_width(c, q.width); cairo_set_line_cap(c, q.cap); cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND); cairo_stroke(c); } else cairo_fill(c);
-}
-Pt boundsMin(cairo_t* c, const Path& q, Pt& hi) {
-  Pt lo; cairo_new_path(c); q(c);
-  if (q.width > 0) { cairo_set_line_width(c, q.width); cairo_set_line_cap(c, q.cap); cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND); cairo_stroke_extents(c, &lo.x, &lo.y, &hi.x, &hi.y); }
-  else cairo_path_extents(c, &lo.x, &lo.y, &hi.x, &hi.y);
-  cairo_new_path(c);
-  return lo;
-}
-void shadow(cairo_t* c, const Path& q, Color k, F dx, F dy, F sigma) {
-  Pt hi, lo = boundsMin(c, q, hi); F s = sigma * S, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; dx *= S; dy *= S;
-  for (Pt v : {lo, hi, Pt{lo.x, hi.y}, Pt{hi.x, lo.y}}) { cairo_user_to_device(c, &v.x, &v.y); x0 = std::min(x0, v.x); y0 = std::min(y0, v.y); x1 = std::max(x1, v.x); y1 = std::max(y1, v.y); }
-  // only the part that can reach the canvas
-  int m = std::ceil(s * 3.6) + 2; F cw = std::round(W * S), ch = std::round(H * S);
-  int ox = std::floor(std::max(x0 - m, -dx - m)), oy = std::floor(std::max(y0 - m, -dy - m)), w = std::ceil(std::min(x1 + m, cw - dx + m)) - ox, h = std::ceil(std::min(y1 + m, ch - dy + m)) - oy;
-  if (w <= 0 || h <= 0) return;
-  cairo_surface_t* mask = cairo_image_surface_create(CAIRO_FORMAT_A8, w, h); cairo_t* a = cairo_create(mask);
-  cairo_matrix_t t; cairo_get_matrix(c, &t); t.x0 -= ox; t.y0 -= oy; cairo_set_matrix(a, &t);
-  fillPath(a, q); cairo_destroy(a); cairo_surface_flush(mask);
-  const unsigned char* px = cairo_image_surface_get_data(mask); int st = cairo_image_surface_get_stride(mask);
-  std::vector<float> v(size_t(w) * h); for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) v[size_t(y) * w + x] = px[size_t(y) * st + x] / 255.f;
-  cairo_surface_destroy(mask);
-  gauss<1>(v.data(), w, w, h, v.data(), w, s);
-  cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_RGBA128F, w, h); float* o = (float*)cairo_image_surface_get_data(out); int ot = cairo_image_surface_get_stride(out) / 4;
-  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { float e = v[size_t(y) * w + x] * k.a, *z = o + size_t(y) * ot + x * 4; z[0] = e * k.r; z[1] = e * k.g; z[2] = e * k.b; z[3] = e; }
-  cairo_surface_mark_dirty(out);
-  cairo_save(c); cairo_identity_matrix(c); cairo_set_source_surface(c, out, ox + dx, oy + dy); cairo_paint(c); cairo_restore(c); cairo_surface_destroy(out);
-}
-
-void lin(cairo_t* c, Pt a, Pt b, const std::vector<Stop>& s) {
-  cairo_pattern_t* p = cairo_pattern_create_linear(a.x, a.y, b.x, b.y);
-  for (auto& q : s) cairo_pattern_add_color_stop_rgba(p, q.at, q.c.r, q.c.g, q.c.b, q.c.a);
-  cairo_pattern_set_extend(p, CAIRO_EXTEND_PAD);
-  cairo_set_source(c, p); cairo_paint(c); cairo_pattern_destroy(p);
-}
-
-Path circ(F x, F y, F r) { return {[=](cairo_t* c) { cairo_new_sub_path(c); cairo_arc(c, x, y, r, 0, 2 * M_PI); cairo_close_path(c); }}; }
-Path box(F x, F y, F w, F h) { return {[=](cairo_t* c) { cairo_rectangle(c, x, y, w, h); }}; }
-Path poly(std::vector<Pt> v) {
-  return {[=](cairo_t* c) { cairo_new_sub_path(c); for (auto& q : v) cairo_line_to(c, q.x, q.y); cairo_close_path(c); }};
-}
-
-// type
-Face face{"", 0.985, 0.015, 0.014};               // measured against the Mac's Helvetica Neue
-static FT_Library ft; static FT_Face ftFace, drawFace; static hb_font_t* hb; static cairo_font_face_t* cf;
-bool loadFace(const std::string& file) {
-  // Cairo resizes its copy of the font, so it gets its own
-  if (FT_Init_FreeType(&ft) || FT_New_Face(ft, file.c_str(), 0, &ftFace) || FT_New_Face(ft, file.c_str(), 0, &drawFace)) return false;
-  FT_Set_Char_Size(ftFace, ftFace->units_per_EM * 64, 0, 72, 72);   // shape in font units, so nothing is rounded to pixels
-  hb = hb_ft_font_create_referenced(ftFace); hb_ft_font_set_load_flags(hb, FT_LOAD_NO_HINTING);
-  cf = cairo_ft_font_face_create_for_ft_face(drawFace, FT_LOAD_NO_HINTING);
-  face.file = file;
-  return true;
-}
-struct Run { std::vector<cairo_glyph_t> g; F left = 1e9, right = -1e9; };
-static Run shape(const std::string& t, F size, F kern, bool big) {
-  F z = size * face.scale, u = z / ftFace->units_per_EM / 64, track = kern + (big ? face.big : face.small) * size;
-  hb_buffer_t* b = hb_buffer_create();
-  hb_buffer_add_utf8(b, t.c_str(), -1, 0, -1); hb_buffer_guess_segment_properties(b);
-  hb_feature_t off[2]; hb_feature_from_string("-liga", -1, &off[0]); hb_feature_from_string("-calt", -1, &off[1]);
-  hb_shape(hb, b, off, 2);
-  unsigned n; auto* info = hb_buffer_get_glyph_infos(b, &n); auto* pos = hb_buffer_get_glyph_positions(b, &n);
-  Run r; F x = 0;
-  for (unsigned i = 0; i < n; i++) {
-    F gx = x + pos[i].x_offset * u; r.g.push_back({info[i].codepoint, gx, 0});
-    hb_glyph_extents_t e;
-    if (hb_font_get_glyph_extents(hb, info[i].codepoint, &e) && e.width) { r.left = std::min(r.left, gx + e.x_bearing * u); r.right = std::max(r.right, gx + (e.x_bearing + e.width) * u); }
-    x += pos[i].x_advance * u + track;
-  }
-  hb_buffer_destroy(b);
-  return r;
-}
-static void drawRun(cairo_t* c, Run r, F x, F base, F size, Color k) {
-  for (auto& g : r.g) { g.x += x; g.y = base; }
-  cairo_save(c); cairo_new_path(c);
-  cairo_set_font_face(c, cf); cairo_set_font_size(c, size * face.scale);
-  cairo_font_options_t* o = cairo_font_options_create(); cairo_font_options_set_hint_style(o, CAIRO_HINT_STYLE_NONE); cairo_font_options_set_hint_metrics(o, CAIRO_HINT_METRICS_OFF);
-  cairo_set_font_options(c, o); cairo_font_options_destroy(o);
-  // one glyph at a time: tightly set letters may touch, and must not cut holes in each other
-  ink(c, k); cairo_set_fill_rule(c, CAIRO_FILL_RULE_WINDING);
-  for (auto& g : r.g) cairo_glyph_path(c, &g, 1);
-  cairo_fill(c); cairo_restore(c);
-}
-void text(cairo_t* c, const std::string& t, F x, F base, F size, Color k, F kern) { drawRun(c, shape(t, size, kern, false), x, base, size, k); }
-void inkLeft(cairo_t* c, const std::string& t, F x, F base, F size, Color k, F kern) { Run r = shape(t, size, kern, true); drawRun(c, r, x - r.left, base, size, k); }
-void inkRight(cairo_t* c, const std::string& t, F x, F base, F size, Color k, F kern) { Run r = shape(t, size, kern, true); drawRun(c, r, x - r.right, base, size, k); }
-Pt inkSpan(const std::string& t, F size, F kern, bool big) { Run r = shape(t, size, kern, big); return {r.left, r.right}; }
-
-// Fine noise against banding, with the same random numbers as the Mac version.
-bool save(const Layer& i, int seed, const std::string& file) {
-  int w = cairo_image_surface_get_width(i.get()), h = cairo_image_surface_get_height(i.get()), st = cairo_image_surface_get_stride(i.get()) / 4;
-  const float* src = (const float*)cairo_image_surface_get_data(i.get());
-  FILE* f = fopen(file.c_str(), "wb"); if (!f) return false;
-  jpeg_compress_struct j; jpeg_error_mgr e; j.err = jpeg_std_error(&e); jpeg_create_compress(&j); jpeg_stdio_dest(&j, f);
-  j.image_width = w; j.image_height = h; j.input_components = 3; j.in_color_space = JCS_RGB;
-  jpeg_set_defaults(&j); jpeg_set_quality(&j, 97, TRUE);
-  for (int k = 0; k < 3; k++) j.comp_info[k].h_samp_factor = j.comp_info[k].v_samp_factor = 1;   // full color detail
-  jpeg_start_compress(&j, TRUE);
-  std::vector<unsigned char> row(w * 3); unsigned char* p = row.data();
-  uint64_t s = uint64_t(seed) * 0x9E3779B97F4A7C15ull | 1;
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      s ^= s << 13; s ^= s >> 7; s ^= s << 17;
-      float n = (float(s & 0xFFFF) + float(s >> 16 & 0xFFFF)) / 65535 - 1;
-      for (int k = 0; k < 3; k++) row[x * 3 + k] = std::clamp(src[size_t(y) * st + x * 4 + k] * 255 + n * 2.6f + 0.5f, 0.f, 255.f);
-    }
-    jpeg_write_scanlines(&j, &p, 1);
-  }
-  jpeg_finish_compress(&j); jpeg_destroy_compress(&j);
-  return fclose(f) == 0;
+  for (int pass = 0; pass < 3; pass++) { for (int y = 0; y < n; y++) soften(px + y * st, w, 1); for (int x = 0; x < w; x++) soften(px + x, n, st); }
+  cairo_surface_mark_dirty(mask);
+  cairo_save(c); cairo_identity_matrix(c); cairo_set_source_rgba(c, 0, 0, 0, 0.22); cairo_mask_surface(c, mask, ox, oy + 16 * k); cairo_restore(c); cairo_surface_destroy(mask);
+  fill(p, h);
 }

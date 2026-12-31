@@ -1,147 +1,117 @@
-// Follows plan() in engine/year.swift of the Mac app and ../../engine/calendar.swift. Do not change the order
-// in which random numbers are used: one more or one less changes every day after it.
+// Chooses every day: one smaller image (half), a pattern (a third) or one large image (the rest).
 #include "year.h"
-#include "palettes.h"
 #include <algorithm>
-#include <chrono>
-#include <cmath>
+#include <cstdio>
 #include <fstream>
-#include <map>
-#include <optional>
+#include <set>
 #include <stdexcept>
-using std::string, std::vector, std::map;
 
-string texts = ".";
-const std::set<string> bands{"waves", "hill", "phases", "window", "skyline"};
-const std::set<string> noFlip{"midnight", "letterS", "pi", "half", "radio", "clock"};
-const std::set<string> ownLight{"pumpkin", "lamps", "candle", "lantern", "star", "fireworks", "longnight", "bigsun"};
+using Texts = std::map<std::string, std::vector<std::string>>;
+template <class V, class T> static bool has(const V& v, const T& x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+template <class T, class Test> static std::vector<T> keep(const std::vector<T>& v, Test test) { std::vector<T> o; for (auto& x : v) if (test(x)) o.push_back(x); return o; }
 
-static string key(int m, int d) { char b[16]; snprintf(b, sizeof b, "%02d-%02d", m, d); return b; }
-string Day::date() const { return std::to_string(yr) + "-" + key(m, d); }
+std::string texts;
+std::string Day::date() const { char s[16]; snprintf(s, sizeof s, "%04d-%02d-%02d", y, m, d); return s; }
+static std::vector<std::string> lines(const std::string& f) {
+  std::ifstream in(texts + "/" + f); if (!in) throw std::runtime_error("cannot read " + texts + "/" + f);
+  std::vector<std::string> o; for (std::string l; std::getline(in, l);) if (!l.empty()) o.push_back(l); return o;
+}
+static const Texts& read(const std::string& f) {
+  static std::map<std::string, Texts> all; if (auto i = all.find(f); i != all.end()) return i->second;
+  Texts o; std::string now; for (auto& l : lines(f)) if (l[0] == '#') now = l.substr(1); else o[now].push_back(l); return all[f] = o;
+}
+/// Quotes or facts per subject. Takes one that was not used yet this year; when a subject has none left it uses the general ones.
+struct Bank {
+  const Texts& full; Texts left;
+  Bank(const std::string& f, const std::vector<std::string>& general) : full(read(f)), left(full) {
+    std::vector<std::string> any; for (auto& k : general) if (auto i = full.find(k); i != full.end()) any.insert(any.end(), i->second.begin(), i->second.end());
+    for (auto& k : general) left.erase(k); left["any"] = any;
+  }
+  std::string take(const std::string& s, RNG& g) {
+    std::string k = "any"; if (auto i = left.find(s); i != left.end() && !i->second.empty()) k = s; else if (left["any"].empty()) { k = left.begin()->first; for (auto& [n, v] : left) if (v.size() > left[k].size()) k = n; }
+    auto& v = left[k]; if (v.empty()) v = full.at(k); int n = g.i(int(v.size())); std::string o = v[n]; v.erase(v.begin() + n); return o;
+  }
+};
+static const std::vector<std::string> generalQuotes = {"any", "cradle", "radio"}, generalFacts = {"any"};
 
-// ---------- the special days of any year (Dutch calendar and time) ----------
-static int weekday(int y, int m, int d) {         // 1 is Sunday, 7 is Saturday
-  using namespace std::chrono;
-  return int(std::chrono::weekday(sys_days(year(y) / m / d)).c_encoding()) + 1;
+struct Special { std::string scene; std::vector<int> pals; std::string label, quote, fact; };
+static const std::map<std::string, Special>& specialDays() {
+  static const std::map<std::string, Special> all = [] {
+    std::map<std::string, Special> o;
+    for (auto& l : lines("specials.txt")) {
+      std::vector<std::string> p(1); for (char ch : l) if (ch == '|') p.emplace_back(); else p.back() += ch;
+      if (p.size() < 6) throw std::runtime_error("specials.txt: " + l);
+      Special s{p[1], {}, p[3], p[4], p[5]}; std::string n; for (char ch : p[2] + " ") if (ch != ' ') n += ch; else { for (size_t i = 0; i < pals.size(); i++) if (pals[i].name == n) s.pals.push_back(int(i)); n.clear(); }
+      o[p[0]] = s;
+    }
+    o["2027-01-01"] = o.at("01-01"); o["2027-03-20"] = o.at("spring"); return o;
+  }();
+  return all;
 }
-static int nth(int y, int n, int wd, int m) { return 1 + (wd - weekday(y, m, 1) + 7) % 7 + (n - 1) * 7; }
-static int lastSunday(int y, int m) { return 31 - (weekday(y, m, 31) - 1); }
-static std::pair<int, int> easter(int y) {
-  int a = y % 19, b = y / 100, c = y % 100, h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30, l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7,
-      k = (a + 11 * h + 22 * l) / 451, n = h + l - 7 * k + 114;
-  return {n / 31, n % 31 + 1};
+std::vector<std::string> everyText() {
+  std::vector<std::string> o; for (auto* f : {"quotes.txt", "facts.txt"}) for (auto& [k, v] : read(f)) o.insert(o.end(), v.begin(), v.end());
+  for (auto& [k, s] : specialDays()) { o.push_back(s.quote); o.push_back(s.fact); o.push_back(s.label); } return o;
 }
-// Meeus, Astronomical Algorithms, chapter 27; good to about a minute. 0 spring ... 3 winter.
-static string seasonKey(int y, int i) {
-  static const double q[4][5] = {{2451623.80984, 365242.37404, 0.05169, -0.00411, -0.00057}, {2451716.56767, 365241.62603, 0.00325, 0.00888, -0.00030},
-    {2451810.21715, 365242.01767, -0.11575, 0.00337, 0.00078}, {2451900.05952, 365242.74049, -0.06223, -0.00823, 0.00032}};
-  static const double s[][3] = {{485, 324.96, 1934.136}, {203, 337.23, 32964.467}, {199, 342.08, 20.186}, {182, 27.85, 445267.112}, {156, 73.14, 45036.886}, {136, 171.52, 22518.443},
-    {77, 222.54, 65928.934}, {74, 296.72, 3034.906}, {70, 243.58, 9037.513}, {58, 119.81, 33718.147}, {52, 297.17, 150.678}, {50, 21.02, 2281.226}, {45, 247.54, 29929.562}, {44, 325.15, 31555.956},
-    {29, 60.93, 4443.417}, {18, 155.12, 67555.328}, {17, 288.79, 4562.452}, {16, 198.04, 62894.029}, {14, 199.76, 31436.921}, {12, 95.39, 14577.848}, {12, 287.11, 31931.756}, {12, 320.81, 34777.259}, {9, 227.73, 1222.114}, {8, 15.45, 16859.074}};
-  double t = double(y - 2000) / 1000, j0 = 0, rad = M_PI / 180, sum = 0;
-  for (int k = 4; k >= 0; k--) j0 = j0 * t + q[i][k];
-  double T = (j0 - 2451545) / 36525, w = (35999.373 * T - 2.47) * rad, dl = 1 + 0.0334 * cos(w) + 0.0007 * cos(2 * w);
-  for (auto& e : s) sum += e[0] * cos((e[1] + e[2] * T) * rad);
-  double unix = (j0 + 0.00001 * sum / dl - 2440587.5) * 86400 - 70;
-  unix += (i == 1 || i == 2 ? 2 : 1) * 3600;      // Dutch time: spring starts before summer time does, winter after it
-  using namespace std::chrono;
-  year_month_day d{sys_days(days(long(std::floor(unix / 86400))))};
-  return key(int(unsigned(d.month())), int(unsigned(d.day())));
+
+std::string subject(const std::string& s) { auto i = patterns().find(s); return i == patterns().end() ? s : i->second.quotes; }
+static const std::vector<std::string>& scenes(Kind k) {
+  // drawings that only belong to a special day
+  static const std::set<std::string> only = {"heart", "pi", "egg", "odd", "crown", "candle", "birds", "shapes", "less", "bigsun", "half", "ladder", "leaves", "pumpkin", "lantern", "letterS", "longnight", "star", "tree", "gift", "fireworks", "equinox"};
+  static std::vector<std::string> small, pattern, large;
+  if (small.empty()) { for (auto& [n, f] : figures()) if (!only.count(n)) { if (n != "owl") small.push_back(n); if (f.big) large.push_back(n); } for (auto& [n, p] : patterns()) pattern.push_back(n); }
+  return k == Kind::small ? small : k == Kind::pattern ? pattern : large;
 }
-/// date -> name of the special day, as used in specials.txt. Later lines win when two fall on one date.
-static map<string, string> specials(int y, int total) {
-  map<string, string> o; auto e = easter(y);
-  for (int m = 1; m <= 12; m++) if (weekday(y, m, 13) == 6) { string n = "friday13-" + std::to_string(o.size() % 3); o[key(m, 13)] = n; }
-  for (const char* k : {"02-14", "03-14", "04-01", "04-12", "05-18", "05-20", "07-20", "10-04", "11-11"}) o[k] = k;
-  o[key(1, nth(y, 3, 2, 1))] = "bluemonday";
-  const char* names[] = {"spring", "summer", "autumn", "winter"}; for (int i = 0; i < 4; i++) o[seasonKey(y, i)] = names[i];
-  if (total == 365) o["07-02"] = "half"; else o["07-01"] = "half-leap";
-  o[key(5, nth(y, 2, 1, 5))] = "mothersday"; o[key(6, nth(y, 3, 1, 6))] = "fathersday";
-  o[weekday(y, 4, 27) == 1 ? "04-26" : "04-27"] = "kingsday";
-  o[key(e.first, e.second)] = e.first == 3 && e.second == lastSunday(y, 3) ? "easter-clock" : "easter";
-  o["10-31"] = lastSunday(y, 10) == 31 ? "halloween-clock" : "halloween";
-  for (const char* k : {"01-01", "05-04", "05-05", "12-05", "12-24", "12-25", "12-26", "12-31"}) o[k] = k;
-  if (y == 2027) for (const char* k : {"01-01", "03-20", "09-13"}) o[k] = string("2027-") + k;   // the three designs that were approved first
+
+std::vector<Day> plan(int year, uint64_t mac) {
+  Year info{year}; RNG g(mac * 1000003 + uint64_t(year)); Bank quotes("quotes.txt", generalQuotes), facts("facts.txt", generalFacts); auto names = info.specials();
+  static const char* weekdays[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}, *months[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+  std::vector<Day> days; std::map<int, const Special*> special; std::map<int, int> theirs; std::map<int, std::string> known;   // special days choose their colors first, so the days around them can avoid those
+  for (int m = 1, i = 0; m <= 12; m++) for (int d = 1, n = m == 2 ? info.total() - 337 : 30 + (m + m / 8) % 2; d <= n; d++, i++) {
+    Day x; x.y = year; x.m = m; x.d = d; x.doy = i + 1; x.total = info.total(); x.wd = weekdays[info.weekday(m, d) - 1]; x.mon = months[m - 1]; days.push_back(x);
+    auto k = names.find(key(m, d)); if (k == names.end()) continue; auto s = specialDays().find(k->second); if (s == specialDays().end()) continue;
+    const Special& sp = s->second; special[i] = &sp; auto free = keep(sp.pals, [&](int p) { for (int b = 1; b <= 4; b++) if (theirs.count(i - b) && theirs[i - b] == p) return false; return true; }); theirs[i] = g.pick(free.empty() ? sp.pals : free);
+    if (!sp.fact.empty()) known[i] = sp.fact; else if (facts.full.count(sp.scene)) known[i] = facts.take(sp.scene, g);
+  }
+  std::map<std::string, int> last; std::map<int, int> palLast; std::vector<Day> o; int count = int(days.size());
+  auto light = [](int p) { return lum(pals[p].bg) > 0.3; };
+  for (int i = 0; i < count; i++) {
+    Day x = days[i]; const Special* sp = special.count(i) ? special[i] : nullptr;
+    // never the same kind three days in a row, and large ones stay apart
+    int n = g.i(20); x.kind = n < 11 ? Kind::small : n < 16 ? Kind::pattern : Kind::large;
+    if (x.kind == Kind::large) for (int b = 1; b <= 3 && b <= i; b++) if (o[i - b].kind == Kind::large) { x.kind = n % 2 == 0 ? Kind::pattern : Kind::small; break; }
+    auto thrice = [&](Kind k) { return (i > 1 && o[i - 1].kind == k && o[i - 2].kind == k) || (k == Kind::small && special.count(i + 1) && ((i > 0 && o[i - 1].kind == Kind::small) || special.count(i + 2))); };
+    if (thrice(x.kind)) { x.kind = x.kind == Kind::small ? Kind::pattern : Kind::small; if (thrice(x.kind)) x.kind = Kind::large; } if (sp) x.kind = Kind::small;
+    if (sp) {
+      x.scene = sp->scene; x.label = sp->label; x.quote = sp->quote; x.special = true;
+      for (size_t p; (p = x.quote.find("{total}")) != std::string::npos;) x.quote.replace(p, 7, std::to_string(x.total)); x.fact = known.count(i) ? known[i] : x.quote;
+    } else {
+      std::set<std::string> coming; for (int b = 1; b <= 21; b++) if (special.count(i + b)) coming.insert(subject(special[i + b]->scene)); std::vector<std::string> ok;
+      for (int gap = 21; ok.empty(); gap -= 3) ok = keep(scenes(x.kind), [&](const std::string& s) { auto q = last.find(subject(s)); return i - (q == last.end() ? -99 : q->second) > gap && !coming.count(subject(s)); });
+      x.scene = g.pick(ok); x.quote = quotes.take(subject(x.scene), g); x.fact = facts.take(subject(x.scene), g);
+    }
+    last[subject(x.scene)] = i; bool was = i > 0 && light(o[i - 1].pal); std::vector<int> free, want;
+    for (int p = 0; p < int(pals.size()); p++) { bool soon = false; for (int b = 1; b <= 5; b++) soon |= theirs.count(i + b) && theirs[i + b] == p; if (i - (palLast.count(p) ? palLast[p] : -99) > 6 && !soon) { free.push_back(p); if (light(p) != was) want.push_back(p); } }
+    if (theirs.count(i)) x.pal = theirs[i]; else { bool any = want.empty() || g.i(4) == 0; x.pal = g.pick(any ? free : want); } palLast[x.pal] = i;
+    x.turn = g.i(6); x.layout = g.i(4); if (i > 0 && o[i - 1].layout == x.layout) x.layout = (x.layout + 1 + g.i(3)) % 4; x.flip = g.i(5) < 2; x.coin = g.i(2) == 0; x.seed = g.next(); o.push_back(x);
+  }
   return o;
 }
 
-// ---------- the plan ----------
-static vector<string> lines(const string& name) {
-  std::ifstream f(texts + "/" + name); if (!f) throw std::runtime_error("cannot read " + texts + "/" + name);
-  vector<string> o; string l; while (std::getline(f, l)) if (!l.empty()) o.push_back(l);
-  return o;
-}
-static vector<string> split(const string& s, char by) {
-  vector<string> o; size_t a = 0; for (;;) { size_t b = s.find(by, a); o.push_back(s.substr(a, b - a)); if (b == s.npos) return o; a = b + 1; }
-}
-template <class T, class Fn> static vector<T> keep(const vector<T>& v, Fn f) { vector<T> o; std::copy_if(v.begin(), v.end(), std::back_inserter(o), f); return o; }
-
-/// the last days of 2026, when it all started
-static vector<Day> eve() {
-  auto d = [](int day, const char* wd, const char* scene, const char* pal, const char* label, const char* quote, int layout, bool flip, int light) {
-    Day x; x.yr = 2026; x.m = 12; x.d = day; x.doy = 334 + day; x.wd = wd; x.mon = "December"; x.scene = scene; x.pal = pal; x.label = label; x.quote = quote; x.layout = layout; x.flip = flip; x.light = light; return x; };
-  return {d(29, "Tuesday", "hill", "petrol", "", "Nearly there. It is all downhill from here.", 0, false, 2),
-          d(30, "Wednesday", "record", "vermilion", "", "Last song of the album. Turn it up.", 1, true, 5),
-          d(31, "Thursday", "midnight", "cobalt", "New Year's Eve", "Two minutes to go. Find your glass.", 2, false, 5)};
-}
-
-vector<Day> plan(int year) {
-  static const char* wds[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-  static const char* mons[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-  const int total = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 366 : 365;
-  vector<Day> days(total);
-  std::chrono::sys_days start = std::chrono::year(year) / 1 / 1;
-  for (int i = 0; i < total; i++) {
-    std::chrono::year_month_day t{start + std::chrono::days(i)}; Day& d = days[i];
-    d.yr = year; d.total = total; d.seed = long(year - 2027) * 104729; d.m = int(unsigned(t.month())); d.d = int(unsigned(t.day())); d.doy = i + 1;
-    d.wd = wds[weekday(year, d.m, d.d) - 1]; d.mon = mons[d.m - 1];
+Day remake(const std::vector<Day>& year, int i, uint64_t mac, int n) {
+  Day x = year[i]; std::vector<Day> seen = {x}; if (n < 1) return x;
+  std::set<std::string> near, used; for (int b = std::max(0, i - 7); b <= std::min(int(year.size()) - 1, i + 7); b++) near.insert(subject(year[b].scene)); for (auto& d : year) { used.insert(d.quote); used.insert(d.fact); }
+  for (int v = 1; v <= n; v++) {
+    RNG g(mac * 7368787 + uint64_t(x.y * 1000 + i) * 104729 + uint64_t(v)); Day was = x;
+    auto choose = [&](const Texts& b, std::string Day::*what) {
+      std::vector<std::string> own, all; if (auto q = b.find(subject(x.scene)); q != b.end()) own = q->second; all = own; all.insert(all.end(), b.at("any").begin(), b.at("any").end());
+      auto old = [&](const std::string& s) { return std::any_of(seen.begin(), seen.end(), [&](const Day& d) { return d.*what == s; }); }; auto fresh = [&](const std::string& s) { return !used.count(s) && !old(s); };
+      for (auto& c : {keep(own, fresh), keep(all, fresh), keep(all, [&](const std::string& s) { return !old(s); }), all}) if (!c.empty()) return g.pick(c); return was.quote; };
+    x.layout = (was.layout + 1 + g.i(3)) % 4; x.flip = g.i(2) == 0; x.turn = (was.turn + 1 + g.i(5)) % 6; x.coin = !x.coin; x.seed = g.next(); int k = g.i(20); x.kind = k < 10 ? Kind::small : k < 17 ? Kind::pattern : Kind::large;
+    std::set<std::string> recent; for (size_t b = seen.size() > 12 ? seen.size() - 12 : 0; b < seen.size(); b++) recent.insert(subject(seen[b].scene)); std::set<int> colors; for (size_t b = seen.size() > 5 ? seen.size() - 5 : 0; b < seen.size(); b++) colors.insert(seen[b].pal);
+    auto& all = scenes(x.kind); auto fresh = keep(all, [&](const std::string& s) { return !recent.count(subject(s)); }), best = keep(fresh, [&](const std::string& s) { return !near.count(subject(s)); });
+    x.scene = g.pick(!best.empty() ? best : !fresh.empty() ? fresh : keep(all, [&](const std::string& s) { return s != was.scene; }));
+    std::vector<int> p; for (int q = 0; q < int(pals.size()); q++) if (!colors.count(q)) p.push_back(q); x.pal = g.pick(p);
+    x.quote = choose(read("quotes.txt"), &Day::quote); x.fact = choose(read("facts.txt"), &Day::fact); seen.push_back(x);
   }
-  map<string, vector<string>> bank; vector<string> order; string cur;
-  for (auto& l : lines("quotes.txt")) if (l[0] == '#') { cur = l.substr(1); order.push_back(cur); } else bank[cur].push_back(l);
-  const auto full = bank;
-  map<string, vector<string>> spec; for (auto& l : lines("specials.txt")) { auto f = split(l, '|'); if (f.size() < 5) throw std::runtime_error("specials.txt: " + l); spec[f[0]] = f; }
-  const auto named = specials(year, total);
-  for (auto& d : days) if (auto n = named.find(key(d.m, d.d)); n != named.end()) if (auto f = spec.find(n->second); f != spec.end()) {
-    auto& v = f->second; d.scene = v[1]; d.pal = v[2]; d.label = v[3]; d.quote = v[4];
-    for (size_t at; (at = d.quote.find("{total}")) != string::npos;) d.quote.replace(at, 7, std::to_string(total));
-  }
-
-  RNG r{uint64_t(20270101 + int64_t(year - 2027) * 7368787)};
-  map<string, int> last, palLast; std::set<string> combo; int prevLayout = -1; bool prevFlip = false;
-  auto since = [](const map<string, int>& m, const string& k, int i) { auto f = m.find(k); return i - (f == m.end() ? -99 : f->second); };
-  for (int i = 0; i < total; i++) {
-    Day& day = days[i];
-    if (day.scene.empty()) {
-      // most quotes left first, never within 20 days of the last or next use
-      auto twoBands = [&](const string& s) { return bands.count(s) && i > 0 && bands.count(days[i - 1].scene); };
-      auto ok = keep(order, [&](const string& s) {
-        if (bank[s].empty() || since(last, s, i) <= 20 || twoBands(s)) return false;
-        for (int k = 1; k <= 12; k++) if (i + k < total && days[i + k].scene == s) return false;
-        return true; });
-      if (ok.empty()) {
-        ok = keep(order, [&](const string& s) { return since(last, s, i) > 12 && !twoBands(s); });
-        for (auto& s : ok) if (bank[s].empty()) bank[s] = full.at(s);
-      }
-      size_t most = 0; for (auto& s : ok) most = std::max(most, bank[s].size());
-      auto best = keep(ok, [&](const string& s) { return bank[s].size() >= most; });
-      day.scene = best[r.i(int(best.size()))];
-      auto& b = bank[day.scene]; int q = r.i(int(b.size())); day.quote = b[q]; b.erase(b.begin() + q);
-    }
-    const string s = day.scene; last[s] = i;
-    if (day.pal.empty() && !s.starts_with("approved")) {
-      const auto& set = seasons[day.m - 1]; string next = i + 1 < total ? days[i + 1].pal : "";
-      std::optional<bool> before; if (i > 0 && !days[i - 1].pal.empty()) before = palette(days[i - 1].pal).light;
-      auto f = keep(set, [&](const string& k) { return since(palLast, k, i) > 4 && k != next && !combo.count(s + k); });
-      auto use = f.empty() ? keep(set, [&](const string& k) { return since(palLast, k, i) > 2; }) : f;
-      auto want = keep(use, [&](const string& k) { return !before || palette(k).light != *before; });
-      const auto& z = want.empty() || r.u() < 0.25 ? use : want; day.pal = z[r.i(int(z.size()))];
-    }
-    palLast[day.pal] = i; combo.insert(s + day.pal);
-    int l = r.i(4); while (l == prevLayout) l = r.i(4);
-    prevLayout = day.layout = l;
-    prevFlip = noFlip.count(s) || bands.count(s) ? false : (r.u() < 0.7 ? !prevFlip : prevFlip); day.flip = prevFlip;
-    day.light = r.i(6);
-  }
-  if (year == 2026) { auto e = eve(); std::copy(e.begin(), e.end(), days.begin() + 362); }
-  return days;
+  return x;
 }

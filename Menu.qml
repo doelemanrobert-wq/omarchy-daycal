@@ -17,22 +17,29 @@ Column {
   // the wallpapers are in English, so the date here is written the same way
   readonly property var english: Qt.locale("en_GB")
 
-  function dateOf(key) {
-    var p = /^(\d{4})-(\d\d)-(\d\d)$/.exec(String(key || ""))
-    return p ? new Date(Number(p[1]), Number(p[2]) - 1, Number(p[3])).toLocaleDateString(english, "d MMMM yyyy") : ""
-  }
+  // the same names as in `daycal` and engine/type.cpp; the first is the standard one
+  readonly property var fonts: ["Nimbus Sans", "Questrial", "Plus Jakarta Sans", "Montserrat", "Ubuntu", "Lora", "Merriweather", "Poiret One"]
+  readonly property string font: settings.font || fonts[0]
+  readonly property string words: settings.words || "quotes"
+  readonly property bool day: settings.day !== false
+  readonly property bool date: settings.date !== false
+  readonly property bool count: settings.count !== false
+  readonly property bool full: day && date && count && words !== "none"
+  readonly property bool clean: !day && !date && !count && words === "none"
+  readonly property string newer: String(status.update || "")
+  property bool choosingFont: false   // the card then shows the list of fonts instead of the menu
+
   readonly property string note: {
     var problem = String(status.problem || "")
     if (problem === "setup" || problem === "draw" || problem === "set" || problem === "restore") return strings.t("problem." + problem)
-    var preview = dateOf(status.preview)
-    if (preview) return strings.t("preview").arg(preview)
     return on ? "" : strings.t("off")
   }
 
   // The width its widest line needs, so nothing is cut off with a larger font or a longer translation.
   readonly property real wantedWidth: Math.max(
-    title.implicitWidth + Style.spacing.controlPaddingX, styles.implicitWidth + Style.spacing.controlPaddingX * 2,
-    daily.wantedWidth, count.wantedWidth, quote.wantedWidth, random.contentWidth, showToday.contentWidth, restore.contentWidth)
+    title.implicitWidth + Style.spacing.controlPaddingX, styles.implicitWidth + Style.spacing.controlPaddingX * 2, texts.implicitWidth + Style.spacing.controlPaddingX * 2,
+    daily.wantedWidth, dayCount.wantedWidth, updates.wantedWidth, fullRow.wantedWidth, cleanRow.wantedWidth,
+    shuffle.contentWidth, previous.contentWidth, fontRow.contentWidth, restore.contentWidth, newVersion.contentWidth)
 
   spacing: Style.space(4)
 
@@ -76,45 +83,93 @@ Column {
   }
 
   Line {}
-  SwitchRow { id: daily; text: strings.t("daily"); checked: root.on; onToggled: root.run(["toggle"]) }
 
-  Heading { text: strings.t("style") }
-  ButtonGroup {
-    id: styles
-    x: Style.spacing.controlPaddingX
-    focusable: false
-    foreground: Commons.Color.popups.text
-    value: root.style
-    options: [
-      { value: "follow", label: strings.t("style.follow") },
-      { value: "light", label: strings.t("style.light") },
-      { value: "dark", label: strings.t("style.dark") }
-    ]
-    onChanged: function(value) { root.run(["set", "style", value]) }
+  Column {
+    width: root.width
+    spacing: root.spacing
+    visible: !root.choosingFont
+
+    PopupMenuRow { id: newVersion; visible: root.newer !== ""; text: strings.t("update").arg(root.newer); onTriggered: root.run(["page"]) }
+    SwitchRow { id: daily; text: strings.t("daily"); checked: root.on; onToggled: root.run(["toggle"]) }
+    PopupMenuRow { id: shuffle; text: strings.t("shuffle"); onTriggered: root.run(["shuffle"]) }
+    PopupMenuRow {
+      id: previous
+      text: strings.t("previous")
+      enabled: root.status.previous === true
+      opacity: enabled ? 1 : 0.4
+      onTriggered: root.run(["previous"])
+    }
+
+    Heading { text: strings.t("show") }
+    SwitchRow { id: fullRow; tick: true; text: strings.t("show.full"); checked: root.full; onToggled: root.run(["show", "full"]) }
+    SwitchRow { id: cleanRow; tick: true; text: strings.t("show.clean"); checked: root.clean; onToggled: root.run(["show", "clean"]) }
+    SwitchRow { text: strings.t("show.day"); checked: root.day; onToggled: root.run(["set", "day", checked ? "off" : "on"]) }
+    SwitchRow { text: strings.t("show.date"); checked: root.date; onToggled: root.run(["set", "date", checked ? "off" : "on"]) }
+    SwitchRow { id: dayCount; text: strings.t("show.count"); checked: root.count; onToggled: root.run(["set", "count", checked ? "off" : "on"]) }
+
+    Heading { text: strings.t("words") }
+    ButtonGroup {
+      id: texts
+      x: Style.spacing.controlPaddingX
+      focusable: false
+      foreground: Commons.Color.popups.text
+      value: root.words
+      options: [
+        { value: "quotes", label: strings.t("words.quotes") },
+        { value: "facts", label: strings.t("words.facts") },
+        { value: "both", label: strings.t("words.both") },
+        { value: "none", label: strings.t("words.none") }
+      ]
+      onChanged: function(value) { root.run(["set", "words", value]) }
+    }
+
+    Heading { text: strings.t("style") }
+    ButtonGroup {
+      id: styles
+      x: Style.spacing.controlPaddingX
+      focusable: false
+      foreground: Commons.Color.popups.text
+      value: root.style
+      options: [
+        { value: "follow", label: strings.t("style.follow") },
+        { value: "light", label: strings.t("style.light") },
+        { value: "dark", label: strings.t("style.dark") }
+      ]
+      onChanged: function(value) { root.run(["set", "style", value]) }
+    }
+
+    Line {}
+    PopupMenuRow { id: fontRow; text: strings.t("font").arg(root.font) + "  ›"; onTriggered: root.choosingFont = true }
+    SwitchRow {
+      id: updates
+      text: strings.t("updates")
+      checked: root.settings.updates !== false
+      onToggled: root.run(["set", "updates", checked ? "off" : "on"])
+    }
+    PopupMenuRow {
+      id: restore
+      text: strings.t("restore")
+      enabled: root.status.restorable === true
+      opacity: enabled ? 1 : 0.4
+      onTriggered: root.run(["restore"])
+    }
   }
 
-  Heading { text: strings.t("show") }
-  SwitchRow {
-    id: count
-    text: strings.t("show.count")
-    checked: root.settings.count !== false
-    onToggled: root.run(["set", "count", checked ? "off" : "on"])
-  }
-  SwitchRow {
-    id: quote
-    text: strings.t("show.quote")
-    checked: root.settings.quote !== false
-    onToggled: root.run(["set", "quote", checked ? "off" : "on"])
-  }
+  Column {
+    width: root.width
+    spacing: root.spacing
+    visible: root.choosingFont
 
-  Line {}
-  PopupMenuRow { id: random; text: strings.t("random"); onTriggered: root.run(["random"]) }
-  PopupMenuRow { id: showToday; text: strings.t(root.on ? "today" : "today.on"); onTriggered: root.run(["today"]) }
-  PopupMenuRow {
-    id: restore
-    text: strings.t("restore")
-    enabled: root.status.restorable === true
-    opacity: enabled ? 1 : 0.4
-    onTriggered: root.run(["restore"])
+    PopupMenuRow { text: "‹  " + strings.t("font.back"); onTriggered: root.choosingFont = false }
+    Repeater {
+      model: root.fonts
+      SwitchRow {
+        required property string modelData
+        tick: true
+        text: modelData
+        checked: root.font === modelData
+        onToggled: root.run(["set", "font", modelData])
+      }
+    }
   }
 }
